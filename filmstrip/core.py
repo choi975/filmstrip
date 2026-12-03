@@ -8,7 +8,7 @@ import time
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Callable, Iterable, Sequence
 
 from PIL import Image
 from send2trash import send2trash
@@ -31,6 +31,10 @@ IMAGE_EXTENSIONS = frozenset(
 )
 
 TRASH_DIR_NAME = ".filmstrip_trash"
+TAG_NAME_PATTERN = re.compile(
+    r"^([a-z])\s*[\(（]\s*(\d+)\s*[\)）]$",
+    re.IGNORECASE,
+)
 SORT_MODES = ("name", "time_new", "time_old")
 SORT_LABELS = {
     "name": "名称",
@@ -131,6 +135,70 @@ def sort_images(paths: Iterable[Path], mode: str) -> list[Path]:
 
 def clamp_interval(value: float) -> float:
     return round(min(60.0, max(0.5, float(value))), 1)
+
+
+@dataclass(slots=True)
+class RenameResult:
+    renamed: list[tuple[Path, Path]]
+    failures: list[tuple[Path, str]]
+
+
+def _existing_tag_numbers(directory: Path) -> dict[str, set[int]]:
+    numbers: dict[str, set[int]] = {}
+    try:
+        children = list(directory.iterdir())
+    except OSError:
+        return numbers
+
+    for child in children:
+        if not child.is_file():
+            continue
+        match = TAG_NAME_PATTERN.fullmatch(child.stem)
+        if match is None:
+            continue
+        try:
+            number = int(match.group(2))
+        except ValueError:
+            continue
+        letter = match.group(1).casefold()
+        numbers.setdefault(letter, set()).add(number)
+    return numbers
+
+
+def rename_tagged_images(tagged: Sequence[tuple[Path, str]]) -> RenameResult:
+    """Rename tagged images in playback order while preserving existing numbering."""
+    result = RenameResult(renamed=[], failures=[])
+    numbering: dict[Path, dict[str, set[int]]] = {}
+
+    for path, raw_tag in tagged:
+        tag = raw_tag.strip().casefold()
+        if len(tag) != 1 or not "a" <= tag <= "z":
+            result.failures.append((path, "标记必须是 A 到 Z 的单个字母"))
+            continue
+        if not path.exists():
+            result.failures.append((path, "文件不存在"))
+            continue
+
+        directory = path.parent
+        if directory not in numbering:
+            numbering[directory] = _existing_tag_numbers(directory)
+
+        used = numbering[directory].setdefault(tag, set())
+        number = max(used, default=0) + 1
+        destination = path.with_name(f"{tag}({number}){path.suffix}")
+        while destination.exists() or number in used:
+            number += 1
+            destination = path.with_name(f"{tag}({number}){path.suffix}")
+        used.add(number)
+
+        try:
+            path.rename(destination)
+        except OSError as exc:
+            result.failures.append((path, str(exc)))
+            continue
+        result.renamed.append((path, destination))
+
+    return result
 
 
 @dataclass(slots=True)

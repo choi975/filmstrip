@@ -15,6 +15,9 @@ kernel32.GetFileAttributesW.argtypes = [ctypes.c_wchar_p]
 kernel32.GetFileAttributesW.restype = ctypes.c_uint
 kernel32.SetFileAttributesW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint]
 kernel32.SetFileAttributesW.restype = ctypes.c_int
+imm32 = ctypes.windll.imm32
+imm32.ImmDisableIME.argtypes = [ctypes.c_uint]
+imm32.ImmDisableIME.restype = ctypes.c_bool
 user32.GetParent.argtypes = [ctypes.c_void_p]
 user32.GetParent.restype = ctypes.c_void_p
 shell32.SetCurrentProcessExplicitAppUserModelID.argtypes = [ctypes.c_wchar_p]
@@ -40,6 +43,12 @@ def set_dpi_awareness() -> None:
 def set_app_user_model_id(app_id: str) -> None:
     with contextlib.suppress(AttributeError, OSError):
         shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
+
+
+def disable_ime() -> None:
+    """Disable IME composition so letter shortcuts work with Chinese input methods."""
+    with contextlib.suppress(AttributeError, OSError):
+        imm32.ImmDisableIME(0)
 
 
 def hide_path(path: Path) -> None:

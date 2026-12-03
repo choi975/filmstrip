@@ -13,6 +13,7 @@ from filmstrip.core import (
     TrashManager,
     collect_images,
     natural_key,
+    rename_tagged_images,
     sort_images,
 )
 
@@ -102,6 +103,42 @@ class CoreTests(unittest.TestCase):
             self.assertFalse(photo.exists())
             self.assertEqual(recycled, [photo])
             self.assertFalse((root / TRASH_DIR_NAME).exists())
+
+    def test_rename_tagged_images_continues_existing_numbering(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            make_image(root / "a(1).jpg")
+            make_image(root / "A(2).png")
+            first = root / "IMG_0003.jpg"
+            second = root / "IMG_0001.png"
+            third = root / "IMG_0002.webp"
+            make_image(first)
+            make_image(second)
+            make_image(third)
+
+            result = rename_tagged_images(
+                [
+                    (first, "A"),
+                    (second, "c"),
+                    (third, "a"),
+                ]
+            )
+
+            self.assertEqual(result.failures, [])
+            self.assertEqual(
+                [(old.name, new.name) for old, new in result.renamed],
+                [
+                    ("IMG_0003.jpg", "a(3).jpg"),
+                    ("IMG_0001.png", "c(1).png"),
+                    ("IMG_0002.webp", "a(4).webp"),
+                ],
+            )
+            self.assertTrue((root / "a(1).jpg").exists())
+            self.assertTrue((root / "A(2).png").exists())
+            self.assertFalse(first.exists())
+            self.assertTrue((root / "a(3).jpg").exists())
+            self.assertTrue((root / "c(1).png").exists())
+            self.assertTrue((root / "a(4).webp").exists())
 
     def test_recover_pending_commits_leftovers(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

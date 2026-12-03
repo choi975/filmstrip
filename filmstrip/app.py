@@ -15,16 +15,19 @@ from tkinterdnd2 import DND_FILES, TkinterDnD
 
 from . import __version__
 from .core import (
+    RenameResult,
     SORT_LABELS,
     SORT_MODES,
     TrashManager,
     TrashRecord,
     clamp_interval,
     collect_images,
+    rename_tagged_images,
     sort_images,
 )
 from .win32 import (
     center_window,
+    disable_ime,
     set_app_user_model_id,
     set_dark_titlebar,
     set_dpi_awareness,
@@ -137,6 +140,7 @@ class FilmstripApp:
         self.image_item: int | None = None
         self.pil_cache: dict[tuple[Path, tuple[int, int]], Image.Image] = {}
         self.cache_size: tuple[int, int] | None = None
+        self.marks: dict[Path, str] = {}
 
         self.interval = clamp_interval(self.config.data["interval"])
         self.sort_mode = str(self.config.data["sort_mode"])
@@ -145,6 +149,7 @@ class FilmstripApp:
         self.landing_kind: str | None = "welcome"
 
         self.undo_stack: list[TrashRecord] = []
+        self.undo_marks: list[str | None] = []
         self.timer_id: str | None = None
         self.hide_job: str | None = None
         self.resize_job: str | None = None
@@ -239,6 +244,7 @@ class FilmstripApp:
         self.root.bind("<Right>", lambda _event: self._guard(self.next_image))
         self.root.bind("<Control-Left>", lambda _event: self._guard(self.undo_delete))
         self.root.bind("<Delete>", lambda _event: self._guard(self.delete_current))
+        self.root.bind("<KeyPress>", self._on_letter_key, add="+")
         self.root.bind("<space>", lambda _event: self._guard(self.toggle_pause))
         self.root.bind("<F11>", lambda _event: self._guard(self.toggle_fullscreen))
         self.root.bind("<F2>", lambda _event: self._guard(self.open_interval_dialog))
@@ -300,6 +306,26 @@ class FilmstripApp:
         if event.state & 0x0004:
             return
         self._guard(self.previous_image)
+
+    def _on_letter_key(self, event: tk.Event) -> None:
+        if self.dialog_open or self.closing or not self.images:
+            return
+        if event.state & 0x0004:
+            return
+
+        letter = event.keysym.casefold()
+        if len(letter) != 1 or not "a" <= letter <= "z":
+            return
+
+        path = self.images[self.index]
+        if self.marks.get(path) == letter:
+            self.marks.pop(path, None)
+            self.toast(f"已取消 {letter.upper()} 标记")
+        else:
+            self.marks[path] = letter
+            count = sum(1 for value in self.marks.values() if value == letter)
+            self.toast(f"{letter.upper()} 标记 · 当前共 {count} 张")
+        self._render_tag_badge()
 
     def _on_escape(self, _event: tk.Event) -> None:
         if self.dialog_open or self.closing:
@@ -554,7 +580,7 @@ class FilmstripApp:
         self.canvas.create_text(
             center_x,
             height - 58,
-            text="← → 切换   Delete 删除   Ctrl+← 撤销删除",
+            text="← → 切换   A–Z 标记   Delete 删除   Ctrl+← 撤销删除",
             fill=FAINT,
             font=self.font_small,
             anchor="center",
@@ -683,6 +709,82 @@ class FilmstripApp:
             tags=("landing", tag),
         )
 
+    def _render_tag_badge(self) -> None:
+        self.canvas.delete("tagbadge")
+        if self.current_path is None:
+            return
+        letter = self.marks.get(self.current_path)
+        if letter is None:
+            return
+
+        count = sum(1 for value in self.marks.values() if value == letter)
+        text = f"{letter.upper()}  ·  {count} 张"
+        width = self.font_small_bold.measure(text) + 26
+        left = 24
+        top = 24
+        height = 32
+        self._rounded_rect(
+            left,
+            top,
+            left + width,
+            top + height,
+            9,
+            fill=SURFACE_RAISED,
+            outline=ACCENT,
+            width=1,
+            tags=("tagbadge",),
+        )
+        self.canvas.create_text(
+            left + width / 2,
+            top + height / 2,
+            text=text,
+            fill=ACCENT,
+            font=self.font_small_bold,
+            tags=("tagbadge",),
+        )
+        self.canvas.tag_raise("tagbadge")
+
+    def _finalize_marks(self) -> RenameResult | None:
+        tagged = [
+            (path, self.marks[path])
+            for path in self.images
+            if path in self.marks
+        ]
+        if not tagged:
+            return None
+
+        result = rename_tagged_images(tagged)
+        renamed = dict(result.renamed)
+        for old_path, _new_path in result.renamed:
+            self.marks.pop(old_path, None)
+
+        if renamed:
+            self.images = [renamed.get(path, path) for path in self.images]
+            if self.current_path is not None:
+                self.current_path = renamed.get(
+                    self.current_path,
+                    self.current_path,
+                )
+            self.pil_cache.clear()
+
+        self._render_tag_badge()
+        return result
+
+    @staticmethod
+    def _rename_message(result: RenameResult | None) -> str:
+        if result is None:
+            return ""
+
+        parts: list[str] = []
+        if result.renamed:
+            names = "、".join(new.name for _old, new in result.renamed[:3])
+            if len(result.renamed) > 3:
+                names += f" 等 {len(result.renamed)} 张"
+            parts.append(f"已改名 {len(result.renamed)} 张：{names}")
+        if result.failures:
+            parts.append(f"{len(result.failures)} 张改名失败")
+        return "；".join(parts)
+
     def _render_chrome(self) -> None:
         self.canvas.delete("chrome")
         self.hover_defaults = {}
@@ -799,6 +901,7 @@ class FilmstripApp:
             self.current_photo = None
             self._draw_image_error(path, exc)
             self._render_chrome()
+            self._render_tag_badge()
             self.show_chrome()
             self._reset_auto()
             return
@@ -820,6 +923,7 @@ class FilmstripApp:
             )
         self.canvas.tag_lower(self.image_item)
         self._render_chrome()
+        self._render_tag_badge()
         self.show_chrome()
         self._reset_auto()
         self.root.after(120, self._preload_next)
@@ -1005,6 +1109,7 @@ class FilmstripApp:
         name = path.name
 
         if not path.exists():
+            self.marks.pop(path, None)
             del self.images[self.index]
             self.index = max(0, min(self.index, len(self.images) - 1))
             self.pil_cache.clear()
@@ -1022,7 +1127,9 @@ class FilmstripApp:
             self._reset_auto()
             return
 
+        tag = self.marks.pop(path, None)
         self.undo_stack.append(record)
+        self.undo_marks.append(tag)
         del self.images[self.index]
         self.index = max(0, min(self.index, len(self.images) - 1))
         self.pil_cache.clear()
@@ -1045,6 +1152,8 @@ class FilmstripApp:
             restored = self.trash.restore(record)
         except FileNotFoundError:
             self.undo_stack.pop()
+            if self.undo_marks:
+                self.undo_marks.pop()
             self.trash.forget(record)
             self.toast("撤销失败：临时文件已不存在")
             return
@@ -1052,7 +1161,10 @@ class FilmstripApp:
             self.toast(f"撤销失败：{exc}")
             return
 
+        tag = self.undo_marks.pop() if self.undo_marks else None
         self.undo_stack.pop()
+        if tag is not None:
+            self.marks[restored] = tag
         self.images.append(restored)
         self.images = sort_images(self.images, self.sort_mode)
         self.index = self.images.index(restored)
@@ -1267,11 +1379,19 @@ class FilmstripApp:
                 self.toast("没有找到支持的图片")
             return
 
+        status_messages: list[str] = []
+        mark_result = self._finalize_marks()
+        rename_message = self._rename_message(mark_result)
+        if rename_message:
+            status_messages.append(rename_message)
+        self.marks.clear()
+
         if self.trash.pending or self.undo_stack:
             failures = self.trash.commit_all()
             self.undo_stack.clear()
+            self.undo_marks.clear()
             if failures:
-                self.toast(f"{len(failures)} 个文件未能送入回收站")
+                status_messages.append(f"{len(failures)} 个文件未能送入回收站")
 
         self.images = sort_images(found, self.sort_mode)
         self.index = 0
@@ -1286,6 +1406,8 @@ class FilmstripApp:
             self.config.save()
 
         self._display_current()
+        if status_messages:
+            self.toast("；".join(status_messages))
         if not self.fullscreen:
             self.root.after(80, self.enter_fullscreen)
 
@@ -1305,10 +1427,14 @@ class FilmstripApp:
     def exit_fullscreen(self) -> None:
         if not self.fullscreen:
             return
+        mark_result = self._finalize_marks()
         self.fullscreen = False
         self.root.attributes("-fullscreen", False)
         center_window(self.root, 1100, 720)
         self.root.after(60, self._after_fullscreen_change)
+        rename_message = self._rename_message(mark_result)
+        if rename_message:
+            self.root.after(140, lambda: self.toast(rename_message))
 
     def toggle_fullscreen(self) -> None:
         if self.fullscreen:
@@ -1488,15 +1614,39 @@ class FilmstripApp:
             self.dialog = None
             self.dialog_open = False
 
+        mark_result = self._finalize_marks()
+        self.marks.clear()
         failures = self.trash.commit_all()
         self.undo_stack.clear()
-        if failures:
+        self.undo_marks.clear()
+
+        mark_failures = mark_result.failures if mark_result is not None else []
+        if failures or mark_failures:
             if self.fullscreen:
                 self.root.attributes("-fullscreen", False)
+            lines: list[str] = []
+            if mark_failures:
+                details = "\n".join(
+                    f"{path.name}: {error}"
+                    for path, error in mark_failures[:8]
+                )
+                lines.append(f"以下图片未能完成改名：\n{details}")
+            if failures:
+                lines.append(
+                    "以下文件未能送入 Windows 回收站，已保留在隐藏的 .filmstrip_trash 文件夹：\n"
+                    + "\n".join(failures[:8])
+                )
             messagebox.showwarning(
                 APP_NAME,
-                "以下文件未能送入 Windows 回收站，已保留在隐藏的 .filmstrip_trash 文件夹：\n\n"
-                + "\n".join(failures[:8]),
+                "\n\n".join(lines),
+                parent=self.root,
+            )
+        elif mark_result is not None and mark_result.renamed:
+            if self.fullscreen:
+                self.root.attributes("-fullscreen", False)
+            messagebox.showinfo(
+                APP_NAME,
+                self._rename_message(mark_result),
                 parent=self.root,
             )
         with contextlib.suppress(tk.TclError):
@@ -1521,6 +1671,7 @@ class FilmstripApp:
 def main() -> int:
     set_dpi_awareness()
     set_app_user_model_id(APP_ID)
+    disable_ime()
     Image.MAX_IMAGE_PIXELS = None
     app = FilmstripApp()
     return app.run()

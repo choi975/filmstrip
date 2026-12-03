@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -57,16 +58,48 @@ def main() -> int:
         app.root.update()
         print("sort_after_f6", app.sort_mode)
 
-        sample_dir = Path(__file__).resolve().parent.parent / ".test-images"
-        if sample_dir.is_dir():
-            app.enter_fullscreen = lambda: None
-            app.sort_mode = "name"
-            app.load_paths([sample_dir])
-            app.root.update()
-            print("images_loaded", len(app.images), app.images[0].name)
-            app.cycle_sort()
-            app.root.update()
-            print("time_sort_first", app.sort_mode, app.images[0].name)
+        from PIL import Image
+
+        sample_dir = Path(temporary) / "images"
+        sample_dir.mkdir()
+        for index in range(1, 4):
+            Image.new("RGB", (32, 24), (120, 80, 40)).save(
+                sample_dir / f"photo_{index}.jpg"
+            )
+
+        app.enter_fullscreen = lambda: None
+        app.sort_mode = "name"
+        app.load_paths([sample_dir])
+        app.root.update()
+        print("images_loaded", len(app.images), app.images[0].name)
+
+        app.root.focus_force()
+        app.canvas.focus_set()
+        app.root.update()
+        app.root.event_generate("<KeyPress>", keysym="a")
+        app.root.update()
+        if app.marks.get(app.images[app.index]) != "a":
+            raise RuntimeError("letter key did not mark the current image")
+        if not app.canvas.find_withtag("tagbadge"):
+            raise RuntimeError("tag badge was not rendered")
+
+        app._on_letter_key(SimpleNamespace(state=0, keysym="A"))
+        if app.marks:
+            raise RuntimeError("repeating the same letter did not clear the mark")
+        app._on_letter_key(SimpleNamespace(state=0, keysym="a"))
+
+        app.next_image()
+        app.root.event_generate("<KeyPress>", keysym="C")
+        app.root.update()
+        app.next_image()
+        app.root.event_generate("<KeyPress>", keysym="A")
+        app.root.update()
+        rename_result = app._finalize_marks()
+        app.root.update()
+        renamed_names = [new.name for _old, new in rename_result.renamed]
+        print("tagged_renames", renamed_names)
+        if renamed_names != ["a(1).jpg", "c(1).jpg", "a(2).jpg"]:
+            raise RuntimeError(f"unexpected tagged names: {renamed_names}")
 
         print("images", len(app.images))
         print("fullscreen", app.fullscreen)
